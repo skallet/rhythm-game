@@ -53,6 +53,17 @@
     .swing-up { animation: swing-up 0.15s ease-out; }
     .phase-banner { animation: phase-banner 2.5s ease-in-out forwards; }
     .countdown-num { animation: countdown-pop 0.4s ease-out; }
+    @keyframes chord-pop {
+      0% { transform: scale(0.9); opacity: 0.5; }
+      50% { transform: scale(1.05); }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    .chord-change { animation: chord-pop 0.3s ease-out; }
+
+    /* Responsive tweaks for mobile */
+    @media (max-width: 480px) {
+      .beat-current { animation: pulse-beat 0.25s ease-out; }
+    }
   </style>
 </head>
 <body>

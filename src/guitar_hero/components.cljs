@@ -2,7 +2,8 @@
   (:require [reagent.core :as r]
             [guitar-hero.state :as state]
             [guitar-hero.metronome :as metro]
-            [guitar-hero.patterns :as pat]))
+            [guitar-hero.patterns :as pat]
+            [guitar-hero.pattern-library :as lib]))
 
 ;; ---- Colors ----
 
@@ -23,9 +24,34 @@
    :skip-bg "#2d1520"
    :skip-border "#7f1d1d"
    :played  "#151525"
-   :blue    "#3b82f6"})
+   :blue    "#3b82f6"
+   :purple  "#a855f7"
+   :purple-bg "rgba(168,85,247,0.12)"})
 
 (declare measure-row)
+
+;; ---- Song facts for library patterns ----
+
+(def pattern-songs
+  "Fun facts: songs that use each library pattern."
+  {:island     ["Somewhere Over the Rainbow (IZ)" "Riptide (Vance Joy)" "I'm Yours (Jason Mraz)"]
+   :folk       ["Knockin' on Heaven's Door (Bob Dylan)" "Horse With No Name (America)"]
+   :pop-rock   ["Wonderwall (Oasis)" "Let It Be (Beatles)"]
+   :country    ["Ring of Fire (Johnny Cash)" "Wagon Wheel (Bob Dylan)"]
+   :ballad     ["Hallelujah (Leonard Cohen)" "House of the Rising Sun"]
+   :reggae     ["Three Little Birds (Bob Marley)" "Stir It Up (Bob Marley)"]
+   :syncopated ["Wish You Were Here (Pink Floyd)" "Fast Car (Tracy Chapman)"]
+   :ska        ["Message in a Bottle (The Police)"]
+   :blues-shuffle ["Sweet Home Chicago" "Pride and Joy (SRV)"]
+   :down-only-8  ["We Will Rock You (Queen)" "Another One Bites the Dust"]
+   :backbeat   ["Billie Jean (Michael Jackson)"]
+   :funk-16    ["Superstition (Stevie Wonder)"]})
+
+(defn- pick-song-fact
+  "Pick a random song for a pattern id. Called once when pattern changes."
+  [pattern-id]
+  (when-let [songs (get pattern-songs pattern-id)]
+    (rand-nth songs)))
 
 ;; ---- Helpers ----
 
@@ -40,28 +66,31 @@
   (= :advanced (get-in @state/app-state [:settings :level])))
 
 (defn- start-metronome! []
-  (let [{:keys [bpm moves-per-measure measures-per-block level sound-on]}
+  (let [{:keys [moves-per-measure measures-per-block level sound-on]}
         (:settings @state/app-state)
+        effective-bpm (state/get-effective-bpm)
         measures (if (= level :advanced) measures-per-block 1)]
     (metro/start!
-     {:bpm bpm
+     {:bpm effective-bpm
       :moves-per-measure moves-per-measure
       :measures measures
       :sound-on sound-on
       :on-beat (fn [idx] (state/set-beat! idx))
       :on-round-complete (fn []
                            (state/advance-round!)
-                           (when (= :finished (:game-state @state/app-state))
-                             (metro/stop!)))
+                           (let [new-state @state/app-state]
+                             (when (= :finished (:game-state new-state))
+                               (metro/stop!))
+                             ;; Update BPM if it changed (auto-increase)
+                             (when-let [new-bpm (:effective-bpm (:session new-state))]
+                               (metro/update-bpm! new-bpm moves-per-measure))))
       :get-move-value (fn [idx]
                         (let [pat (:current-pattern (:session @state/app-state))]
                           (if (vector? (first pat))
-                            ;; Advanced: vector of measures
                             (let [mpm (get-in @state/app-state [:settings :moves-per-measure])
                                   midx (quot idx mpm)
                                   lidx (mod idx mpm)]
                               (get-in pat [midx lidx]))
-                            ;; Simple: flat vector
                             (get pat idx))))})))
 
 (defn- handle-start! []
@@ -77,6 +106,9 @@
 (defn- handle-pause! []  (state/pause!) (metro/pause!))
 (defn- handle-resume! [] (state/resume!) (metro/resume!))
 (defn- handle-stop! []   (metro/stop!) (state/stop!))
+
+(defn- handle-repeat! []
+  (state/repeat-pattern!))
 
 ;; =====================================================
 ;; COMPONENTS
@@ -95,20 +127,28 @@
       [:span {:style {:font-size (if is-playing "14px" "20px") :font-weight "700"
                       :color (:gold c)}}
        "Guitar Rhythm Trainer"]]
-     ;; Minimal status during play
+     ;; Status during play
      (when is-playing
-       (let [{:keys [current-phase repeat-count]} (:session @state/app-state)
+       (let [{:keys [current-phase repeat-count current-pattern-info]} (:session @state/app-state)
              {:keys [pattern-repeats]} (:settings @state/app-state)
-             gs (:game-state @state/app-state)]
+             gs (:game-state @state/app-state)
+             effective-bpm (state/get-effective-bpm)
+             base-bpm (get-in @state/app-state [:settings :bpm])]
          [:div {:style {:display "flex" :align-items "center" :gap "12px"
                         :font-size "12px" :color (:dim2 c)}}
           (when (= gs :paused)
             [:span {:style {:color (:gold c) :font-weight "700"}} "PAUSED"])
           (when (= gs :warmup)
             [:span "Warmup"])
-          (when (and (not= gs :warmup) (pos? current-phase))
+          (when (and (not= gs :warmup) current-pattern-info)
+            [:span {:style {:color (:blue c) :font-weight "600"}}
+             (:name current-pattern-info)])
+          (when (and (not= gs :warmup) (not current-pattern-info) (pos? current-phase))
             [:span (str "Phase " current-phase)])
-          [:span (str repeat-count "/" pattern-repeats)]]))]))
+          [:span (str repeat-count "/" pattern-repeats)]
+          ;; Show effective BPM if different from base
+          (when (and effective-bpm (not= effective-bpm base-bpm))
+            [:span {:style {:color (:gold c)}} (str effective-bpm " BPM")])]))]))
 
 ;; ---- BPM Control ----
 
@@ -139,14 +179,15 @@
   (let [gs (:game-state @state/app-state)
         btn (fn [label bg color on-click & [extra]]
               [:button (merge
-                        {:style {:padding "14px 40px" :border-radius "14px" :border "none"
+                        {:style {:padding "14px 32px" :border-radius "14px" :border "none"
                                  :background bg :color color
-                                 :font-size "17px" :font-weight "700" :cursor "pointer"
-                                 :letter-spacing "0.5px" :min-width "140px"}
+                                 :font-size "16px" :font-weight "700" :cursor "pointer"
+                                 :letter-spacing "0.5px" :min-width "120px"}
                          :on-click on-click}
                         extra)
                label])]
-    [:div {:style {:display "flex" :gap "12px" :justify-content "center" :padding "8px 0"}}
+    [:div {:style {:display "flex" :gap "10px" :justify-content "center" :padding "8px 0"
+                   :flex-wrap "wrap"}}
      (case gs
        :idle      [btn "\u25B6  Start" (:green c) "#fff" handle-start!]
        :countdown [btn "\u25A0  Cancel" (:red c) "#fff" handle-stop!]
@@ -156,6 +197,7 @@
        (:warmup :playing)
                   [:<>
                    [btn "\u2759\u2759 Pause" (:gold c) "#000" handle-pause!]
+                   [btn "\u21BB Repeat" (:purple c) "#fff" handle-repeat!]
                    [btn "\u25A0  Stop" "#3f3f46" (:dim2 c) handle-stop!]]
        :finished  nil
        nil)]))
@@ -189,14 +231,12 @@
                          :letter-spacing "2px" :margin-bottom "8px" :text-align "center"}}
            "First pattern"]
           (if is-adv
-            ;; Advanced: show each measure row
             (doall
              (map-indexed
               (fn [midx measure]
                 ^{:key (str "cd-" midx)}
                 [measure-row measure 0 -1 true (str "countdown-" midx)])
               preview))
-            ;; Simple: single row
             [measure-row preview 0 -1 true "countdown"])])])))
 
 ;; ---- Phase transition banner ----
@@ -215,12 +255,60 @@
      [:div {:style {:font-size "24px" :font-weight "800" :color (:gold c)}}
       text]]))
 
+;; ---- Chord display ----
+
+(defn chord-display []
+  (let [{:keys [show-chords chord-progression-idx]} (:settings @state/app-state)
+        {:keys [chord-round-counter]} (:session @state/app-state)]
+    (when (and show-chords (playing?))
+      (let [chord (lib/get-chord chord-progression-idx chord-round-counter)]
+        (when chord
+          [:div {:style {:text-align "center" :padding "4px 0"}}
+           [:span {:key chord
+                   :class "chord-change"
+                   :style {:font-size "32px" :font-weight "800" :color (:green c)
+                           :letter-spacing "2px"
+                           :text-shadow "0 0 20px rgba(34,197,94,0.3)"}}
+            chord]])))))
+
+;; ---- Pattern info (library mode) ----
+
+(def ^:private last-pattern-id (atom nil))
+
+(defn pattern-info-display []
+  (let [{:keys [current-pattern-info current-song-fact]} (:session @state/app-state)
+        gs (:game-state @state/app-state)]
+    (when (and current-pattern-info (#{:playing :paused} gs))
+      (let [{:keys [name description id shorthand]} current-pattern-info
+            ;; Pick a song fact once when pattern changes, not on every render
+            _ (when (not= id @last-pattern-id)
+                (reset! last-pattern-id id)
+                (state/set-song-fact! (pick-song-fact id)))
+            song current-song-fact]
+        [:div {:style {:text-align "center" :padding "4px 16px" :margin "0 auto"
+                       :max-width "500px"}}
+         [:div {:style {:font-size "16px" :font-weight "700" :color (:text c)
+                        :margin-bottom "2px"}}
+          name
+          (when shorthand
+            [:span {:style {:font-size "13px" :color (:dim2 c) :margin-left "8px"
+                            :font-family "monospace" :font-weight "400"}}
+             shorthand])]
+         [:div {:style {:font-size "12px" :color (:dim c)}} description]
+         ;; Song fun fact
+         (when song
+           [:div {:style {:font-size "11px" :color (:purple c) :margin-top "4px"
+                          :font-style "italic"}}
+            "\uD83C\uDFB5 Used in: " song])]))))
+
 ;; ---- Strum direction indicator ----
 
 (defn strum-indicator []
   (let [beat (:current-beat (:session @state/app-state))
+        moves-per-measure (get-in @state/app-state [:settings :moves-per-measure])
         active? (and (playing?) (>= beat 0))
-        is-down (even? beat)
+        ;; Quarter notes (4 moves) = always down; 8th/16th = alternating
+        is-down (if (= moves-per-measure 4) true (even? beat))
         arrow (if is-down "\u2193" "\u2191")
         label (if is-down "DOWN" "UP")]
     [:div {:style {:display "flex" :align-items "center" :justify-content "center"
@@ -243,14 +331,13 @@
         is-current (and (not is-preview) (= my-global current-global-beat))
         is-played (and (not is-preview) (>= current-global-beat 0) (< my-global current-global-beat))
         is-omit (= value :omit)
-        is-down (even? local-idx)
-        ;; Direction arrow — shown even on omissions (ghost strum!)
-        dir-arrow (pat/display-arrow local-idx)
-        ;; Musical label: "1", "&", "2", "&"
         moves-per-measure (get-in @state/app-state [:settings :moves-per-measure])
+        ;; Direction: quarter notes = all down; 8th/16th = even=down, odd=up
+        is-down (if (= moves-per-measure 4) true (even? local-idx))
+        dir-arrow (pat/display-arrow local-idx moves-per-measure)
         label (pat/move-label local-idx moves-per-measure)
         is-downbeat (pat/beat-boundary? local-idx moves-per-measure)
-        ;; Colors — preview uses full-opacity but smaller/lighter styling
+        ;; Colors
         bg (cond
              is-preview (if is-omit "#2a1525" (:surface2 c))
              is-current (if is-omit (:skip-bg c) (if is-down "rgba(251,191,36,0.25)" "rgba(59,130,246,0.2)"))
@@ -293,10 +380,14 @@
                     :position "relative"
                     :transition "background 0.08s ease"}}
       (if is-omit
-        ;; Omission: show dash
-        [:span {:style {:font-size arrow-size :line-height "1"
-                        :color arrow-color :font-weight "700"}}
-         "\u2013"]
+        ;; Omission: show ghost arrow (dimmed) to show arm still moves
+        [:div {:style {:display "flex" :flex-direction "column" :align-items "center"}}
+         [:span {:style {:font-size (if is-preview "14px" "20px") :line-height "1"
+                         :color arrow-color :opacity "0.4"}}
+          dir-arrow]
+         [:span {:style {:font-size (if is-preview "10px" "12px") :line-height "1"
+                         :color (:red c) :font-weight "700" :margin-top "2px"}}
+          "skip"]]
         ;; Normal: show direction arrow
         [:span {:style {:font-size arrow-size :line-height "1"
                         :color arrow-color
@@ -310,7 +401,6 @@
     [:div {:key row-key
            :style {:display "flex" :gap (if is-preview "4px" "6px")
                    :justify-content "center" :padding "4px 0"}}
-     ;; Group moves by beat with visual spacing between beat groups
      (doall
       (map-indexed
        (fn [idx val]
@@ -326,30 +416,32 @@
 (defn teaching-tip []
   (let [gs (:game-state @state/app-state)
         phase (:current-phase (:session @state/app-state))]
-    (when (and (= gs :idle))
+    (when (= gs :idle)
       [:div {:style {:margin "8px 24px" :padding "14px 18px" :border-radius "12px"
                      :background (:green-bg c) :border (str "1px solid rgba(34,197,94,0.2)")
-                     :font-size "13px" :color (:dim2 c) :line-height "1.5"
+                     :font-size "13px" :color (:dim2 c) :line-height "1.6"
                      :text-align "center"}}
-       [:span {:style {:color (:green c) :font-weight "700"}} "Tip: "]
-       "Your strumming arm swings like a pendulum \u2014 it "
-       [:strong {:style {:color (:text c)}} "never stops"]
-       ". On skipped beats, your arm still moves \u2014 just don't touch the strings."])))
+       [:div {:style {:margin-bottom "8px"}}
+        [:span {:style {:color (:green c) :font-weight "700"}} "How it works: "]
+        "Your strumming arm swings like a pendulum \u2014 it "
+        [:strong {:style {:color (:text c)}} "never stops"]
+        ". On skipped beats ("
+        [:span {:style {:color (:red c) :font-weight "600"}} "skip"]
+        "), your arm still swings through the motion \u2014 "
+        [:strong {:style {:color (:text c)}} "just lift your pick away from the strings"]
+        ". Don't freeze your arm!"]
+       [:div {:style {:font-size "12px" :color (:dim c) :border-top (str "1px solid " (:border c))
+                      :padding-top "8px" :margin-top "4px"}}
+        "\uD83C\uDFAF Start slow, nail the pattern, then increase BPM gradually."]])))
 
-;; ---- Rhythm display (teleprompter: one active line, one preview line) ----
+;; ---- Rhythm display ----
 
-(defn- get-current-measure-idx
-  "In advanced mode, which measure (0-based) is currently being played."
-  [current-beat moves-per-measure]
+(defn- get-current-measure-idx [current-beat moves-per-measure]
   (if (neg? current-beat)
     0
     (quot current-beat moves-per-measure)))
 
 (defn- get-display-lines
-  "Returns [active-line active-offset preview-line] for the teleprompter.
-   In simple mode: active=current-pattern, preview=next-pattern.
-   In advanced mode: active=current-measure, preview=next-measure
-   (cycling through measures in block, then into next pattern)."
   [current-pattern next-pattern current-beat moves-per-measure is-advanced]
   (if is-advanced
     (let [measures current-pattern
@@ -358,13 +450,11 @@
           active-midx (min midx (dec num-measures))
           active-line (nth measures active-midx)
           active-offset (* active-midx moves-per-measure)
-          ;; Preview: next measure in block, or first measure of next pattern
           next-midx (inc active-midx)
           preview-line (if (< next-midx num-measures)
                          (nth measures next-midx)
                          (first next-pattern))]
       [active-line active-offset preview-line])
-    ;; Simple mode: flat vectors
     [current-pattern 0 next-pattern]))
 
 (defn rhythm-display []
@@ -372,7 +462,6 @@
         {:keys [current-pattern next-pattern current-beat repeat-count]} session
         {:keys [level moves-per-measure pattern-repeats]} settings
         is-adv (= level :advanced)
-        ;; Show current pattern as preview when it will repeat, next-pattern only on last repeat
         last-repeat? (>= repeat-count pattern-repeats)
         effective-next (if last-repeat? next-pattern current-pattern)]
     (when (and current-pattern (playing?))
@@ -388,26 +477,36 @@
          [:div {:style {:width "100%" :max-width "600px" :margin-top "8px"}}
           [:div {:style {:font-size "10px" :color (:dim c) :text-transform "uppercase"
                          :letter-spacing "2px" :margin-bottom "4px" :padding-left "2px"}}
-           "next"]
+           (if last-repeat? "next" "repeat")]
           [measure-row preview-line 0 -1 true "preview"]]]))))
 
-;; ---- Progress (minimal during play) ----
+;; ---- Progress ----
 
 (defn progress-bar []
   (let [{:keys [game-state session settings]} @state/app-state
-        {:keys [current-phase current-round repeat-count]} session
-        {:keys [rounds-per-phase max-omissions warmup-rounds pattern-repeats]} settings]
+        {:keys [current-phase current-round repeat-count library-index]} session
+        {:keys [rounds-per-phase max-omissions warmup-rounds pattern-repeats
+                moves-per-measure pattern-mode level]} settings
+        is-lib (and (= pattern-mode :library) (not= level :advanced))]
     (when (playing?)
-      (let [plays-per-phase (* rounds-per-phase pattern-repeats)
-            total-playing (* max-omissions plays-per-phase)
-            total-warmup (* warmup-rounds pattern-repeats)
-            completed (if (= game-state :warmup)
-                        (+ (* (dec current-round) pattern-repeats) (dec repeat-count))
-                        (+ total-warmup
-                           (* (dec current-phase) plays-per-phase)
-                           (* (dec current-round) pattern-repeats)
-                           (dec repeat-count)))
-            total (+ total-warmup total-playing)
+      (let [total (if is-lib
+                    (* (lib/library-count moves-per-measure) pattern-repeats)
+                    (let [plays-per-phase (* rounds-per-phase pattern-repeats)
+                          total-playing (* max-omissions plays-per-phase)
+                          total-warmup (* warmup-rounds pattern-repeats)]
+                      (+ total-warmup total-playing)))
+            completed (if is-lib
+                        (+ (* (max 0 (dec current-round)) pattern-repeats)
+                           (dec repeat-count)
+                           (* warmup-rounds pattern-repeats))
+                        (let [plays-per-phase (* rounds-per-phase pattern-repeats)
+                              total-warmup (* warmup-rounds pattern-repeats)]
+                          (if (= game-state :warmup)
+                            (+ (* (dec current-round) pattern-repeats) (dec repeat-count))
+                            (+ total-warmup
+                               (* (dec current-phase) plays-per-phase)
+                               (* (dec current-round) pattern-repeats)
+                               (dec repeat-count)))))
             pct (if (pos? total) (min 100 (* 100 (/ completed total))) 0)]
         [:div {:style {:padding "4px 24px 12px" :max-width "560px" :margin "0 auto" :width "100%"}}
          [:div {:style {:height "4px" :border-radius "2px" :background (:surface2 c)
@@ -423,17 +522,32 @@
     (when (= game-state :idle)
       [:div {:style {:padding "12px 24px 24px" :max-width "480px" :margin "0 auto"}}
        [:div {:style {:display "flex" :flex-direction "column" :gap "14px"}}
-        ;; Level
+        ;; Mode (single bar vs multi-bar)
         [:div {:style {:display "flex" :align-items "center" :justify-content "space-between"}}
-         [:label {:style {:color (:dim2 c) :font-size "14px"}} "Level"]
+         [:label {:style {:color (:dim2 c) :font-size "14px"}} "Measures"]
          [:div {:style {:display "flex" :gap "4px"}}
-          (for [[lvl label] [[:simple "Simple"] [:advanced "Advanced"]]]
+          (for [[lvl label] [[:simple "1 Bar"] [:advanced "Multi-Bar"]]]
             ^{:key lvl}
             [:button {:style {:padding "8px 20px" :border-radius "8px" :border "none"
                               :background (if (= lvl (:level settings)) (:blue c) (:surface2 c))
                               :color (if (= lvl (:level settings)) "#fff" (:dim2 c))
                               :font-size "13px" :cursor "pointer" :font-weight "600"}
                       :on-click #(state/update-setting! :level lvl)}
+             label])]]
+        ;; Pattern mode
+        [:div {:style {:display "flex" :align-items "center" :justify-content "space-between"}}
+         [:label {:style {:color (:dim2 c) :font-size "14px"}} "Patterns"]
+         [:div {:style {:display "flex" :gap "4px"}}
+          (for [[mode label] [[:library "Real Patterns"] [:random "Random"]]]
+            ^{:key mode}
+            [:button {:style {:padding "8px 20px" :border-radius "8px" :border "none"
+                              :background (if (= mode (:pattern-mode settings)) (:purple c) (:surface2 c))
+                              :color (if (= mode (:pattern-mode settings)) "#fff" (:dim2 c))
+                              :font-size "13px" :cursor "pointer" :font-weight "600"
+                              :opacity (if (and (= mode :library) (= (:level settings) :advanced))
+                                         "0.4" "1")}
+                      :disabled (and (= mode :library) (= (:level settings) :advanced))
+                      :on-click #(state/update-setting! :pattern-mode mode)}
              label])]]
         ;; Sound
         [:div {:style {:display "flex" :align-items "center" :justify-content "space-between"}}
@@ -442,55 +556,82 @@
                            :background (if (:sound-on settings) (:green c) (:surface2 c))
                            :color "#fff" :font-size "13px" :cursor "pointer" :font-weight "600"}
                    :on-click #(state/update-setting! :sound-on (not (:sound-on settings)))}
-          (if (:sound-on settings) "ON" "OFF")]]]
-       ;; Advanced toggle
-       [:button {:style {:margin-top "12px" :padding "8px" :border "none"
+          (if (:sound-on settings) "ON" "OFF")]]
+        ;; Chord prompts
+        [:div {:style {:display "flex" :align-items "center" :justify-content "space-between"}}
+         [:label {:style {:color (:dim2 c) :font-size "14px"}} "Chord Changes"]
+         [:button {:style {:padding "8px 20px" :border-radius "8px" :border "none"
+                           :background (if (:show-chords settings) (:green c) (:surface2 c))
+                           :color "#fff" :font-size "13px" :cursor "pointer" :font-weight "600"}
+                   :on-click #(state/update-setting! :show-chords (not (:show-chords settings)))}
+          (if (:show-chords settings) "ON" "OFF")]]
+        ;; Chord progression selector
+        (when (:show-chords settings)
+          [:div {:style {:display "flex" :align-items "center" :justify-content "space-between"}}
+           [:label {:style {:color (:dim2 c) :font-size "13px"}} "Progression"]
+           [:select {:style {:padding "6px 12px" :border-radius "8px"
+                             :border (str "1px solid " (:border c))
+                             :background (:surface2 c) :color (:text c)
+                             :font-size "13px" :cursor "pointer"}
+                     :value (:chord-progression-idx settings)
+                     :on-change #(state/update-setting! :chord-progression-idx
+                                                        (js/parseInt (.. % -target -value)))}
+            (doall
+             (map-indexed
+              (fn [idx prog]
+                ^{:key idx}
+                [:option {:value idx} (:name prog)])
+              lib/chord-progressions))]])
+        ;; Advanced toggle
+        [:button {:style {:margin-top "12px" :padding "8px" :border "none"
                          :background "transparent" :color (:blue c)
                          :cursor "pointer" :font-size "13px" :width "100%" :text-align "center"}
                  :on-click state/toggle-advanced!}
-        (str (if show-advanced "\u25B2" "\u25BC") " Advanced Settings")]
-       (when show-advanced
-         [:div {:style {:display "flex" :flex-direction "column" :gap "10px"
-                        :margin-top "8px" :padding "14px" :background (:surface c)
-                        :border-radius "12px" :border (str "1px solid " (:border c))}}
-          (for [[label k min-v max-v opts]
-                [["Moves per measure" :moves-per-measure nil nil [4 8 16]]
-                 ["Measures per block" :measures-per-block nil nil [1 2 4]]
-                 ["Rounds per phase" :rounds-per-phase 3 50 nil]
-                 ["Pattern repeats" :pattern-repeats 1 10 nil]
-                 ["Max omissions" :max-omissions 1 7 nil]
-                 ["Warmup rounds" :warmup-rounds 0 10 nil]
-                 ["BPM increment" :bpm-increment nil nil [1 5 10]]]]
-            ^{:key k}
-            [:div {:style {:display "flex" :align-items "center" :justify-content "space-between"}}
-             [:label {:style {:color (:dim2 c) :font-size "13px"}} label]
-             (if opts
-               [:div {:style {:display "flex" :gap "3px"}}
-                (for [v opts]
-                  ^{:key v}
-                  [:button {:style {:padding "5px 12px" :border-radius "6px" :border "none"
-                                    :background (if (= v (get settings k)) (:blue c) (:surface2 c))
-                                    :color (if (= v (get settings k)) "#fff" (:dim2 c))
-                                    :font-size "12px" :cursor "pointer"}
-                            :on-click #(state/update-setting! k v)}
-                   (str v)])]
-               [:div {:style {:display "flex" :align-items "center" :gap "6px"}}
-                [:button {:style {:width "28px" :height "28px" :border-radius "6px" :border "none"
-                                  :background (:surface2 c) :color (:text c)
-                                  :cursor "pointer" :font-size "14px"}
-                          :on-click #(state/update-setting! k (max min-v (dec (get settings k))))} "-"]
-                [:span {:style {:min-width "30px" :text-align "center" :font-size "14px"
-                                :color (:text c)}} (get settings k)]
-                [:button {:style {:width "28px" :height "28px" :border-radius "6px" :border "none"
-                                  :background (:surface2 c) :color (:text c)
-                                  :cursor "pointer" :font-size "14px"}
-                          :on-click #(state/update-setting! k (min max-v (inc (get settings k))))} "+"]])])])])))
+         (str (if show-advanced "\u25B2" "\u25BC") " Advanced Settings")]
+        (when show-advanced
+          [:div {:style {:display "flex" :flex-direction "column" :gap "10px"
+                         :margin-top "8px" :padding "14px" :background (:surface c)
+                         :border-radius "12px" :border (str "1px solid " (:border c))}}
+           (for [[label k min-v max-v opts]
+                 [["Subdivision" :moves-per-measure nil nil [4 8 16]]
+                  ["Measures per block" :measures-per-block nil nil [1 2 4]]
+                  ["Rounds per phase" :rounds-per-phase 3 50 nil]
+                  ["Pattern repeats" :pattern-repeats 1 10 nil]
+                  ["Max omissions" :max-omissions 1 7 nil]
+                  ["Warmup rounds" :warmup-rounds 0 10 nil]
+                  ["BPM increment" :bpm-increment nil nil [1 5 10]]
+                  ["Auto BPM increase/phase" :auto-bpm-increase nil nil [0 2 5 10]]]]
+             ^{:key k}
+             [:div {:style {:display "flex" :align-items "center" :justify-content "space-between"}}
+              [:label {:style {:color (:dim2 c) :font-size "13px"}} label]
+              (if opts
+                [:div {:style {:display "flex" :gap "3px"}}
+                 (for [v opts]
+                   ^{:key v}
+                   [:button {:style {:padding "5px 12px" :border-radius "6px" :border "none"
+                                     :background (if (= v (get settings k)) (:blue c) (:surface2 c))
+                                     :color (if (= v (get settings k)) "#fff" (:dim2 c))
+                                     :font-size "12px" :cursor "pointer"}
+                             :on-click #(state/update-setting! k v)}
+                    (str v)])]
+                [:div {:style {:display "flex" :align-items "center" :gap "6px"}}
+                 [:button {:style {:width "28px" :height "28px" :border-radius "6px" :border "none"
+                                   :background (:surface2 c) :color (:text c)
+                                   :cursor "pointer" :font-size "14px"}
+                           :on-click #(state/update-setting! k (max min-v (dec (get settings k))))} "-"]
+                 [:span {:style {:min-width "30px" :text-align "center" :font-size "14px"
+                                 :color (:text c)}} (get settings k)]
+                 [:button {:style {:width "28px" :height "28px" :border-radius "6px" :border "none"
+                                   :background (:surface2 c) :color (:text c)
+                                   :cursor "pointer" :font-size "14px"}
+                           :on-click #(state/update-setting! k (min max-v (inc (get settings k))))} "+"]])])])]])))
 
 ;; ---- Results ----
 
 (defn results-screen []
-  (let [{:keys [game-state results]} @state/app-state
-        {:keys [total-time rounds-played max-phase]} results]
+  (let [{:keys [game-state results settings]} @state/app-state
+        {:keys [total-time rounds-played max-phase]} results
+        is-lib (and (= (:pattern-mode settings) :library) (not= (:level settings) :advanced))]
     (when (= game-state :finished)
       [:div {:style {:padding "40px 24px" :text-align "center" :max-width "440px" :margin "0 auto"}}
        [:div {:style {:font-size "56px" :margin-bottom "12px"}} "\uD83C\uDFC6"]
@@ -501,9 +642,16 @@
        [:div {:style {:display "flex" :flex-direction "column" :gap "1px"
                       :background (:border c) :border-radius "14px" :overflow "hidden"
                       :margin-bottom "24px"}}
-        (for [[label val] [["Total Time" (format-time total-time)]
-                           ["Rounds Played" rounds-played]
-                           ["Max Phase" (str max-phase " omission" (when (> max-phase 1) "s"))]]]
+        (for [[label val] (concat
+                           [["Total Time" (format-time total-time)]
+                            ["Rounds Played" rounds-played]]
+                           (if is-lib
+                             [["Patterns Completed" (str rounds-played " patterns")]]
+                             [["Max Phase" (str max-phase " omission" (when (> max-phase 1) "s"))]])
+                           (when (and (:effective-bpm (:session @state/app-state))
+                                      (not= (:effective-bpm (:session @state/app-state))
+                                             (:bpm settings)))
+                             [["Final BPM" (str (state/get-effective-bpm))]]))]
           ^{:key label}
           [:div {:style {:display "flex" :justify-content "space-between" :padding "14px 18px"
                          :background (:surface c)}}
@@ -531,6 +679,10 @@
       [bpm-control]])
    [controls]
    [countdown-overlay]
+   ;; Chord display
+   [chord-display]
+   ;; Pattern info (library mode)
+   [pattern-info-display]
    ;; Strum direction indicator during play
    (when (playing?)
      [strum-indicator])

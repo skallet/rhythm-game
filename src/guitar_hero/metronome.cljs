@@ -22,13 +22,34 @@
     (.start osc time)
     (.stop osc (+ time duration))))
 
+(defn- create-strum-sound!
+  "Create a more guitar-like strum sound using filtered noise."
+  [ctx time is-down gain-val duration]
+  (let [;; Use multiple detuned oscillators for a richer strum
+        freqs (if is-down [196 247 330] [330 392 494])
+        master-gain (.createGain ctx)]
+    (.setValueAtTime (.-gain master-gain) gain-val time)
+    (.exponentialRampToValueAtTime (.-gain master-gain) 0.001 (+ time duration))
+    (.connect master-gain (.-destination ctx))
+    (doseq [freq freqs]
+      (let [osc (.createOscillator ctx)
+            osc-gain (.createGain ctx)]
+        (set! (.-type osc) "triangle")
+        (set! (.. osc -frequency -value) freq)
+        (.setValueAtTime (.-gain osc-gain) (/ gain-val (count freqs)) time)
+        (.connect osc osc-gain)
+        (.connect osc-gain master-gain)
+        (.start osc time)
+        (.stop osc (+ time duration))))))
+
 (defn- schedule-note! [ctx time move-idx moves-per-measure moves-per-beat sound-on on-beat get-move-value]
   ;; Visual update for every move
   (let [delay-ms (* 1000 (max 0 (- time (.-currentTime ctx))))]
     (js/setTimeout #(on-beat move-idx) delay-ms))
   (when sound-on
     (let [move-val (when get-move-value (get-move-value move-idx))
-          is-omit (= move-val :omit)]
+          is-omit (= move-val :omit)
+          is-down (or (= moves-per-measure 4) (even? move-idx))]
       ;; Beat boundary: normal click or muted ghost click if omitted
       (if (zero? (mod move-idx moves-per-beat))
         (let [beat-in-measure (quot move-idx moves-per-beat)
@@ -36,13 +57,19 @@
           (if is-omit
             ;; Muted ghost tick — very quiet, short, sine wave
             (create-click! ctx time 400 0.06 0.02 {:type "sine"})
-            ;; Normal metronome click
+            ;; Strum-like sound on beat boundaries
             (if accent?
-              (create-click! ctx time 1000 0.35 0.04)
-              (create-click! ctx time 800 0.20 0.03))))
-        ;; Off-beat omit: quiet ghost tick so player feels the skip
-        (when is-omit
-          (create-click! ctx time 300 0.04 0.015 {:type "sine"}))))))
+              (do
+                (create-click! ctx time 1000 0.25 0.04)
+                (create-strum-sound! ctx time is-down 0.12 0.08))
+              (do
+                (create-click! ctx time 800 0.15 0.03)
+                (create-strum-sound! ctx time is-down 0.08 0.06)))))
+        ;; Off-beat: strum sound or ghost tick
+        (if is-omit
+          (create-click! ctx time 300 0.04 0.015 {:type "sine"})
+          ;; Subtle strum on off-beats
+          (create-strum-sound! ctx time is-down 0.05 0.05))))))
 
 (defn- scheduler-tick! []
   (when-let [_s @state]
@@ -137,3 +164,12 @@
 (defn update-sound! [on?]
   (when @state
     (swap! state assoc :sound-on on?)))
+
+(defn update-bpm!
+  "Update the metronome BPM without restarting. Adjusts timing seamlessly."
+  [bpm moves-per-measure]
+  (when @state
+    (let [moves-per-beat (/ moves-per-measure 4)
+          seconds-per-beat (/ 60.0 bpm)
+          seconds-per-move (/ seconds-per-beat moves-per-beat)]
+      (swap! state assoc :seconds-per-move seconds-per-move))))

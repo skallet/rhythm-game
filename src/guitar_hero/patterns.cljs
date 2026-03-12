@@ -4,9 +4,13 @@
 ;; moves-per-beat = moves-per-measure / 4
 
 (defn clean-pattern
-  "Generate a clean pattern of given length. Alternates :down :up."
+  "Generate a clean pattern of given length.
+   4 moves (quarter notes): all :down (real quarter-note strumming).
+   8/16 moves (eighth/sixteenth notes): alternates :down :up."
   [num-moves]
-  (vec (take num-moves (cycle [:down :up]))))
+  (if (= num-moves 4)
+    [:down :down :down :down]
+    (vec (take num-moves (cycle [:down :up])))))
 
 (defn generate-pattern
   "Generate a pattern with num-omissions random omissions."
@@ -51,9 +55,13 @@
   (zero? idx))
 
 (defn display-arrow
-  "Arrow for the arm direction at this position."
-  [idx]
-  (if (even? idx) "\u2193" "\u2191"))
+  "Arrow for the arm direction at this position.
+   4 moves (quarter notes): always downstroke.
+   8/16 moves: even=down, odd=up."
+  [idx moves-per-measure]
+  (if (= moves-per-measure 4)
+    "\u2193"
+    (if (even? idx) "\u2193" "\u2191")))
 
 (defn display-char
   "Display character for a beat value."

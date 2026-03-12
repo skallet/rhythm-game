@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Guitar Rhythm Trainer</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+    #app { min-height: 100vh; }
+
+    @keyframes pulse-beat {
+      0% { transform: scale(1); }
+      50% { transform: scale(1.08); }
+      100% { transform: scale(1); }
+    }
+    @keyframes pulse-glow {
+      0% { box-shadow: 0 0 0 0 rgba(251,191,36,0.5); }
+      70% { box-shadow: 0 0 0 12px rgba(251,191,36,0); }
+      100% { box-shadow: 0 0 0 0 rgba(251,191,36,0); }
+    }
+    @keyframes swing-down {
+      0% { transform: translateY(-8px); opacity: 0.5; }
+      100% { transform: translateY(0); opacity: 1; }
+    }
+    @keyframes swing-up {
+      0% { transform: translateY(8px); opacity: 0.5; }
+      100% { transform: translateY(0); opacity: 1; }
+    }
+    @keyframes fade-in-up {
+      0% { transform: translateY(20px); opacity: 0; }
+      100% { transform: translateY(0); opacity: 1; }
+    }
+    @keyframes countdown-pop {
+      0% { transform: scale(0.5); opacity: 0; }
+      50% { transform: scale(1.1); }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    @keyframes phase-banner {
+      0% { transform: scale(0.8); opacity: 0; }
+      15% { transform: scale(1); opacity: 1; }
+      85% { transform: scale(1); opacity: 1; }
+      100% { transform: scale(0.95); opacity: 0; }
+    }
+    .beat-current { animation: pulse-beat 0.3s ease-out, pulse-glow 0.6s ease-out; }
+    .swing-down { animation: swing-down 0.15s ease-out; }
+    .swing-up { animation: swing-up 0.15s ease-out; }
+    .phase-banner { animation: phase-banner 2.5s ease-in-out forwards; }
+    .countdown-num { animation: countdown-pop 0.4s ease-out; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#64748b;">
+      Loading...
+    </div>
+  </div>
+  <script src="/js/main.js"></script>
+</body>
+</html>
